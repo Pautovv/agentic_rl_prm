@@ -13,8 +13,6 @@ from typing import Any, Callable
 import bm25s
 import faiss
 import numpy as np
-import torch
-from transformers import AutoModel, AutoTokenizer
 
 from utils.config import load_config, resolve_artifacts_dir
 from utils.io import get_process_rss_mb, read_json, read_jsonl, sync_dir_to_local_cache, write_json_atomic
@@ -42,8 +40,71 @@ class SearchResult:
         }
 
 
+class ONNXBGEQueryEncoder:
+    """Low-RAM, fast CPU single-query encoder for BAAI/bge-small-en-v1.5 using ONNX Runtime."""
+
+    def __init__(
+        self,
+        model_name: str = "BAAI/bge-small-en-v1.5",
+        query_instruction: str = "Represent this sentence for searching relevant passages: ",
+        max_seq_len: int = 512,
+        cpu_threads: int | None = 4,
+    ) -> None:
+        import onnxruntime as ort
+        from huggingface_hub import hf_hub_download
+        from tokenizers import Tokenizer
+
+        self.model_name = model_name
+        self.query_instruction = query_instruction
+        self.max_seq_len = max_seq_len
+        self.device = "cpu"
+        self.backend = "onnx"
+        token = os.environ.get("HF_TOKEN") or None
+
+        model_path = hf_hub_download(repo_id=model_name, filename="onnx/model.onnx", token=token)
+        tokenizer_path = hf_hub_download(repo_id=model_name, filename="tokenizer.json", token=token)
+
+        self.tokenizer = Tokenizer.from_file(tokenizer_path)
+        self.tokenizer.enable_truncation(max_length=max_seq_len)
+
+        sess_opts = ort.SessionOptions()
+        sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if cpu_threads is not None and cpu_threads > 0:
+            sess_opts.intra_op_num_threads = int(cpu_threads)
+        sess_opts.inter_op_num_threads = 1
+
+        self.session = ort.InferenceSession(
+            model_path,
+            sess_options=sess_opts,
+            providers=["CPUExecutionProvider"],
+        )
+        self.input_names = {inp.name for inp in self.session.get_inputs()}
+
+    def encode(self, query: str) -> np.ndarray:
+        """Encode a single query string into a normalized (1, D) float32 vector."""
+        text = f"{self.query_instruction}{query}".strip()
+        enc = self.tokenizer.encode(text)
+        input_ids = np.asarray([enc.ids], dtype=np.int64)
+        attention_mask = np.asarray([enc.attention_mask], dtype=np.int64)
+        feeds: dict[str, np.ndarray] = {}
+        if "input_ids" in self.input_names:
+            feeds["input_ids"] = input_ids
+        if "attention_mask" in self.input_names:
+            feeds["attention_mask"] = attention_mask
+        if "token_type_ids" in self.input_names:
+            type_ids = enc.type_ids if enc.type_ids else [0] * len(enc.ids)
+            feeds["token_type_ids"] = np.asarray([type_ids], dtype=np.int64)
+
+        out = self.session.run(None, feeds)[0]
+        cls_emb = out[:, 0, :] if out.ndim == 3 else out
+        cls_emb = np.asarray(cls_emb, dtype=np.float32)
+        norms = np.linalg.norm(cls_emb, axis=1, keepdims=True)
+        norm_emb = cls_emb / np.maximum(norms, 1e-12)
+        return np.ascontiguousarray(norm_emb, dtype=np.float32)
+
+
 class BGEQueryEncoder:
-    """Fast single-query encoder for BAAI/bge-small-en-v1.5."""
+    """PyTorch fallback single-query encoder for BAAI/bge-small-en-v1.5."""
 
     def __init__(
         self,
@@ -53,9 +114,14 @@ class BGEQueryEncoder:
         device: str | None = "cpu",
         cpu_threads: int | None = 4,
     ) -> None:
+        import torch
+        from transformers import AutoModel, AutoTokenizer
+
+        self._torch = torch
         self.model_name = model_name
         self.query_instruction = query_instruction
         self.max_seq_len = max_seq_len
+        self.backend = "torch"
         if device is None or device == "auto":
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
         else:
@@ -73,21 +139,21 @@ class BGEQueryEncoder:
         self.model.to(self.device)
         self.model.eval()
 
-    @torch.inference_mode()
     def encode(self, query: str) -> np.ndarray:
         """Encode a single query string into a normalized (1, D) float32 vector."""
         text = f"{self.query_instruction}{query}".strip()
-        encoded = self.tokenizer(
-            [text],
-            padding=False,
-            truncation=True,
-            max_length=self.max_seq_len,
-            return_tensors="pt",
-        ).to(self.device)
-        out = self.model(**encoded)
-        cls_emb = out.last_hidden_state[:, 0]
-        norm_emb = torch.nn.functional.normalize(cls_emb.float(), p=2, dim=1)
-        return norm_emb.cpu().numpy().astype(np.float32, copy=False)
+        with self._torch.inference_mode():
+            encoded = self.tokenizer(
+                [text],
+                padding=False,
+                truncation=True,
+                max_length=self.max_seq_len,
+                return_tensors="pt",
+            ).to(self.device)
+            out = self.model(**encoded)
+            cls_emb = out.last_hidden_state[:, 0]
+            norm_emb = self._torch.nn.functional.normalize(cls_emb.float(), p=2, dim=1)
+            return norm_emb.cpu().numpy().astype(np.float32, copy=False)
 
 
 def reciprocal_rank_fusion(
@@ -140,6 +206,7 @@ class HybridRetriever:
         bm25_weight: float = 1.0,
         dense_weight: float = 1.0,
         hnsw_ef_search: int = 64,
+        encoder_backend: str = "onnx",
         device: str | None = "cpu",
         cpu_threads: int | None = 4,
     ) -> None:
@@ -178,16 +245,30 @@ class HybridRetriever:
         if encode_fn is not None:
             self._encode_fn = encode_fn
             self.device = "custom"
+            self.backend = "custom"
         else:
-            encoder = BGEQueryEncoder(
-                model_name=embedding_model,
-                query_instruction=query_instruction,
-                max_seq_len=max_seq_len,
-                device=device,
-                cpu_threads=cpu_threads,
-            )
+            encoder: Any = None
+            if encoder_backend == "onnx" and device in (None, "cpu", "auto"):
+                try:
+                    encoder = ONNXBGEQueryEncoder(
+                        model_name=embedding_model,
+                        query_instruction=query_instruction,
+                        max_seq_len=max_seq_len,
+                        cpu_threads=cpu_threads,
+                    )
+                except ImportError:
+                    encoder = None
+            if encoder is None:
+                encoder = BGEQueryEncoder(
+                    model_name=embedding_model,
+                    query_instruction=query_instruction,
+                    max_seq_len=max_seq_len,
+                    device=device,
+                    cpu_threads=cpu_threads,
+                )
             self._encode_fn = encoder.encode
             self.device = encoder.device
+            self.backend = encoder.backend
 
     @classmethod
     def from_config(
@@ -213,6 +294,7 @@ class HybridRetriever:
             bm25_weight=float(rcfg.get("bm25_weight", 1.0)),
             dense_weight=float(rcfg.get("dense_weight", 1.0)),
             hnsw_ef_search=int(rcfg.get("hnsw_ef_search", 64)),
+            encoder_backend=str(rcfg.get("encoder_backend", "onnx")),
             device=rcfg.get("device", "cpu"),
             cpu_threads=rcfg.get("cpu_threads", 4),
         )
@@ -335,8 +417,13 @@ def benchmark_retriever(
         for row in val_rows[:warmup]:
             retriever.search(row["question"], top_k=top_k)
 
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
+        sync_cuda = None
+        if retriever.device == "cuda":
+            import torch
+
+            if torch.cuda.is_available():
+                sync_cuda = torch.cuda.synchronize
+                sync_cuda()
 
         latencies_ms: list[float] = []
         hits_at_3 = 0
@@ -349,8 +436,8 @@ def benchmark_retriever(
 
             t0 = time.perf_counter()
             res = retriever.search(q, top_k=top_k)
-            if torch.cuda.is_available():
-                torch.cuda.synchronize()
+            if sync_cuda is not None:
+                sync_cuda()
             latencies_ms.append((time.perf_counter() - t0) * 1000.0)
 
             if gold_titles:
@@ -374,6 +461,7 @@ def benchmark_retriever(
         stats = {
             "num_queries": len(queries_rows),
             "top_k": top_k,
+            "backend": retriever.backend,
             "device": retriever.device,
             "latency_mean_ms": round(float(np.mean(arr)), 3),
             "latency_p50_ms": round(float(np.percentile(arr, 50)), 3),
@@ -401,11 +489,14 @@ def main() -> None:
     parser.add_argument("--query", type=str, default=None, help="Run a single ad-hoc query.")
     parser.add_argument("--top-k", type=int, default=3, help="Number of passages to return.")
     parser.add_argument("--device", type=str, default=None, choices=["cpu", "cuda", "auto"], help="Override query encoder device.")
+    parser.add_argument("--backend", type=str, default=None, choices=["onnx", "torch"], help="Override query encoder backend.")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
     if args.device is not None:
         cfg.setdefault("retriever", {})["device"] = args.device
+    if args.backend is not None:
+        cfg.setdefault("retriever", {})["encoder_backend"] = args.backend
     art_dir = Path(args.artifacts_dir) if args.artifacts_dir else resolve_artifacts_dir(cfg)
 
     if args.benchmark:

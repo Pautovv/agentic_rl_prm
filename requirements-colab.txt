@@ -11,6 +11,7 @@ transformers>=4.44
 sentence-transformers>=3.0
 faiss-cpu>=1.8
 bm25s>=0.2
+onnxruntime>=1.18
 pyyaml>=6.0
 python-dotenv>=1.0
 psutil>=5.9
