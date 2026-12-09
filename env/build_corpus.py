@@ -443,7 +443,10 @@ def _build_dense_embeddings_sharded(
     token = os.environ.get("HF_TOKEN") or None
 
     tokenizer = AutoTokenizer.from_pretrained(model_name, token=token)
-    model = AutoModel.from_pretrained(model_name, torch_dtype=dtype, token=token)
+    try:
+        model = AutoModel.from_pretrained(model_name, dtype=dtype, token=token)
+    except TypeError:
+        model = AutoModel.from_pretrained(model_name, torch_dtype=dtype, token=token)
     model.to(device)
     model.eval()
 

@@ -50,17 +50,26 @@ class BGEQueryEncoder:
         model_name: str = "BAAI/bge-small-en-v1.5",
         query_instruction: str = "Represent this sentence for searching relevant passages: ",
         max_seq_len: int = 512,
-        device: str | None = None,
+        device: str | None = "cpu",
+        cpu_threads: int | None = 4,
     ) -> None:
         self.model_name = model_name
         self.query_instruction = query_instruction
         self.max_seq_len = max_seq_len
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        if device is None or device == "auto":
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        else:
+            self.device = device
+        if self.device == "cpu" and cpu_threads is not None and cpu_threads > 0:
+            torch.set_num_threads(int(cpu_threads))
         self.dtype = torch.float16 if self.device == "cuda" else torch.float32
         token = os.environ.get("HF_TOKEN") or None
 
         self.tokenizer = AutoTokenizer.from_pretrained(model_name, token=token)
-        self.model = AutoModel.from_pretrained(model_name, torch_dtype=self.dtype, token=token)
+        try:
+            self.model = AutoModel.from_pretrained(model_name, dtype=self.dtype, token=token)
+        except TypeError:
+            self.model = AutoModel.from_pretrained(model_name, torch_dtype=self.dtype, token=token)
         self.model.to(self.device)
         self.model.eval()
 
@@ -131,6 +140,8 @@ class HybridRetriever:
         bm25_weight: float = 1.0,
         dense_weight: float = 1.0,
         hnsw_ef_search: int = 64,
+        device: str | None = "cpu",
+        cpu_threads: int | None = 4,
     ) -> None:
         src_dir = Path(index_dir)
         # Mirror Drive artifacts to local NVMe cache on Colab for <15ms latency
@@ -151,7 +162,12 @@ class HybridRetriever:
         self.dense_weight = dense_weight
 
         self.bm25 = bm25s.BM25.load(str(active_dir / "bm25_index"), mmap=True, load_corpus=False)
-        self.faiss_index = faiss.read_index(str(active_dir / "faiss.index"))
+        faiss_path = str(active_dir / "faiss.index")
+        try:
+            mmap_flags = faiss.IO_FLAG_MMAP | faiss.IO_FLAG_READ_ONLY
+            self.faiss_index = faiss.read_index(faiss_path, mmap_flags)
+        except RuntimeError:
+            self.faiss_index = faiss.read_index(faiss_path)
         if hasattr(self.faiss_index, "hnsw"):
             self.faiss_index.hnsw.efSearch = hnsw_ef_search
         self.num_docs = int(self.faiss_index.ntotal)
@@ -161,13 +177,17 @@ class HybridRetriever:
 
         if encode_fn is not None:
             self._encode_fn = encode_fn
+            self.device = "custom"
         else:
             encoder = BGEQueryEncoder(
                 model_name=embedding_model,
                 query_instruction=query_instruction,
                 max_seq_len=max_seq_len,
+                device=device,
+                cpu_threads=cpu_threads,
             )
             self._encode_fn = encoder.encode
+            self.device = encoder.device
 
     @classmethod
     def from_config(
@@ -193,6 +213,8 @@ class HybridRetriever:
             bm25_weight=float(rcfg.get("bm25_weight", 1.0)),
             dense_weight=float(rcfg.get("dense_weight", 1.0)),
             hnsw_ef_search=int(rcfg.get("hnsw_ef_search", 64)),
+            device=rcfg.get("device", "cpu"),
+            cpu_threads=rcfg.get("cpu_threads", 4),
         )
 
     def close(self) -> None:
@@ -352,6 +374,7 @@ def benchmark_retriever(
         stats = {
             "num_queries": len(queries_rows),
             "top_k": top_k,
+            "device": retriever.device,
             "latency_mean_ms": round(float(np.mean(arr)), 3),
             "latency_p50_ms": round(float(np.percentile(arr, 50)), 3),
             "latency_p95_ms": round(float(np.percentile(arr, 95)), 3),
@@ -377,9 +400,12 @@ def main() -> None:
     parser.add_argument("--num-queries", type=int, default=200, help="Number of benchmark queries.")
     parser.add_argument("--query", type=str, default=None, help="Run a single ad-hoc query.")
     parser.add_argument("--top-k", type=int, default=3, help="Number of passages to return.")
+    parser.add_argument("--device", type=str, default=None, choices=["cpu", "cuda", "auto"], help="Override query encoder device.")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    if args.device is not None:
+        cfg.setdefault("retriever", {})["device"] = args.device
     art_dir = Path(args.artifacts_dir) if args.artifacts_dir else resolve_artifacts_dir(cfg)
 
     if args.benchmark:
