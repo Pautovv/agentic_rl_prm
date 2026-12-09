@@ -111,6 +111,9 @@ class VLLMGenerator:
         max_new_tokens: int = 512,
         seed: int = 42,
     ) -> None:
+        os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
+        os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+
         from transformers import AutoTokenizer
         from vllm import LLM, SamplingParams
 
@@ -466,6 +469,13 @@ def main() -> None:
     parser.add_argument("--config", type=str, default="configs/env.yaml", help="Path to env YAML config.")
     parser.add_argument("--mode", type=str, default="zero_shot", choices=list(SUPPORTED_MODES))
     parser.add_argument("--split", type=str, default="val", choices=["val", "test", "train"])
+    parser.add_argument(
+        "--splits",
+        nargs="+",
+        default=None,
+        choices=["val", "test", "train"],
+        help="Optional list of splits to evaluate sequentially in one vLLM session.",
+    )
     parser.add_argument("--model", type=str, default="Qwen/Qwen2.5-3B-Instruct", help="Model name or path.")
     parser.add_argument("--lora-path", type=str, default=None, help="Optional LoRA adapter directory.")
     parser.add_argument("--temperature", type=float, default=0.0)
@@ -489,19 +499,11 @@ def main() -> None:
     artifacts_dir = resolve_artifacts_dir(cfg)
     eval_dir = resolve_eval_dir(cfg)
 
-    split_path = artifacts_dir / "splits" / f"{args.split}.jsonl"
-    questions = read_jsonl(split_path)
-    if args.limit is not None:
-        questions = questions[: args.limit]
-
+    splits_to_run = args.splits if args.splits else [args.split]
     tag = _model_short_tag(args.model)
-    output_jsonl = Path(args.output) if args.output else (eval_dir / f"{args.mode}_{tag}_{args.split}.jsonl")
-    summary_path = output_jsonl.with_name(f"{output_jsonl.stem}_summary.json")
-
     max_turns = int(args.max_turns or cfg.get("gym", {}).get("max_turns", 5))
     sandbox_cfg = cfg.get("sandbox", {})
 
-    retriever = HybridRetriever.from_config(cfg, index_dir=artifacts_dir)
     generator = VLLMGenerator(
         model_name=args.model,
         lora_path=args.lora_path,
@@ -510,6 +512,7 @@ def main() -> None:
         max_new_tokens=args.max_tokens,
         seed=args.seed,
     )
+    retriever = HybridRetriever.from_config(cfg, index_dir=artifacts_dir)
     sampling_kwargs = build_sampling_kwargs(
         mode=args.mode,
         temperature=args.temperature,
@@ -526,58 +529,80 @@ def main() -> None:
         )
 
     try:
-        episodes = run_batched_episodes(
-            questions,
-            env_factory=env_factory,
-            prompt_formatter=generator.format_messages,
-            generate_fn=lambda prompts: generator.generate_batch(prompts, sampling_kwargs),
-            max_turns=max_turns,
-            batch_size=args.batch_size,
-            output_jsonl=output_jsonl,
-            resume=not args.no_resume,
-            split_name=args.split,
-            mode=args.mode,
-            num_samples=args.num_samples,
-        )
+        for split_name in splits_to_run:
+            split_path = artifacts_dir / "splits" / f"{split_name}.jsonl"
+            questions = read_jsonl(split_path)
+            if args.limit is not None:
+                questions = questions[: args.limit]
+
+            output_jsonl = (
+                Path(args.output)
+                if (args.output and len(splits_to_run) == 1)
+                else (eval_dir / f"{args.mode}_{tag}_{split_name}.jsonl")
+            )
+            summary_path = output_jsonl.with_name(f"{output_jsonl.stem}_summary.json")
+
+            episodes = run_batched_episodes(
+                questions,
+                env_factory=env_factory,
+                prompt_formatter=generator.format_messages,
+                generate_fn=lambda prompts: generator.generate_batch(prompts, sampling_kwargs),
+                max_turns=max_turns,
+                batch_size=args.batch_size,
+                output_jsonl=output_jsonl,
+                resume=not args.no_resume,
+                split_name=split_name,
+                mode=args.mode,
+                num_samples=args.num_samples,
+            )
+
+            metrics_by_source = compute_metrics_by_source(episodes)
+            samples = (
+                select_sample_trajectories(episodes, num_success=1, num_fail=2)
+                if args.show_samples > 0
+                else []
+            )
+
+            wandb_url: str | None = None
+            if not args.no_wandb:
+                wandb_url = _log_to_wandb(
+                    metrics_by_source,
+                    samples,
+                    mode=args.mode,
+                    split=split_name,
+                    model_name=args.model,
+                    temperature=args.temperature,
+                    max_turns=max_turns,
+                )
+
+            summary_payload = {
+                "mode": args.mode,
+                "split": split_name,
+                "model": args.model,
+                "temperature": args.temperature,
+                "max_turns": max_turns,
+                "output_jsonl": str(output_jsonl),
+                "wandb_url": wandb_url,
+                "metrics": metrics_by_source,
+            }
+            write_json_atomic(summary_path, summary_payload)
+
+            print(
+                format_metrics_table(
+                    metrics_by_source,
+                    title=f"{args.mode} | {args.model} | split={split_name}",
+                )
+            )
+            print(f"=== STAGE2_EVAL_SUMMARY_BEGIN ({split_name}) ===")
+            print(json.dumps(summary_payload, indent=2, ensure_ascii=False))
+            print(f"=== STAGE2_EVAL_SUMMARY_END ({split_name}) ===")
+
+            if samples:
+                print(f"=== STAGE2_SAMPLES_BEGIN ({split_name}) ===")
+                print(_format_sample_report(samples))
+                print(f"=== STAGE2_SAMPLES_END ({split_name}) ===")
     finally:
         retriever.close()
-
-    metrics_by_source = compute_metrics_by_source(episodes)
-    samples = select_sample_trajectories(episodes, num_success=1, num_fail=2) if args.show_samples > 0 else []
-
-    wandb_url: str | None = None
-    if not args.no_wandb:
-        wandb_url = _log_to_wandb(
-            metrics_by_source,
-            samples,
-            mode=args.mode,
-            split=args.split,
-            model_name=args.model,
-            temperature=args.temperature,
-            max_turns=max_turns,
-        )
-
-    summary_payload = {
-        "mode": args.mode,
-        "split": args.split,
-        "model": args.model,
-        "temperature": args.temperature,
-        "max_turns": max_turns,
-        "output_jsonl": str(output_jsonl),
-        "wandb_url": wandb_url,
-        "metrics": metrics_by_source,
-    }
-    write_json_atomic(summary_path, summary_payload)
-
-    print(format_metrics_table(metrics_by_source, title=f"{args.mode} | {args.model} | split={args.split}"))
-    print(f"=== STAGE2_EVAL_SUMMARY_BEGIN ({args.split}) ===")
-    print(json.dumps(summary_payload, indent=2, ensure_ascii=False))
-    print(f"=== STAGE2_EVAL_SUMMARY_END ({args.split}) ===")
-
-    if samples:
-        print(f"=== STAGE2_SAMPLES_BEGIN ({args.split}) ===")
-        print(_format_sample_report(samples))
-        print(f"=== STAGE2_SAMPLES_END ({args.split}) ===")
 
 
 if __name__ == "__main__":
