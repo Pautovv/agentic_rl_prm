@@ -301,11 +301,14 @@ class MultiTurnAgentEnv:
         results = self.retriever.search(query, top_k=top_k)
         return self.retriever.format_results(results)
 
-    def _run_python_exec(self, code: str) -> str:
+    def _run_python_exec_with_status(self, code: str) -> tuple[str, bool]:
         max_chars = int(self.sandbox_cfg.get("max_output_chars", 500))
         if self._python_exec_fn is not None:
             out = self._python_exec_fn(code)
-            return out.to_tool_output(max_chars) if isinstance(out, SandboxResult) else str(out)[:max_chars]
+            if isinstance(out, SandboxResult):
+                return out.to_tool_output(max_chars), (not out.success)
+            out_str = str(out)[:max_chars]
+            return out_str, out_str.startswith("Execution error:")
 
         res = python_exec(
             code=code,
@@ -314,7 +317,11 @@ class MultiTurnAgentEnv:
             cpu_limit_sec=int(self.sandbox_cfg.get("cpu_limit_sec", 2)),
             max_output_chars=max_chars,
         )
-        return res.to_tool_output(max_chars)
+        return res.to_tool_output(max_chars), (not res.success)
+
+    def _run_python_exec(self, code: str) -> str:
+        out_str, _ = self._run_python_exec_with_status(code)
+        return out_str
 
     def step(self, agent_output: str) -> StepResult:
         """Advance episode by one model turn."""
@@ -335,6 +342,7 @@ class MultiTurnAgentEnv:
                 "format_valid": False,
                 "action_kind": "invalid",
                 "error": parsed.error,
+                "exec_error": False,
                 "truncated": truncated,
             }
             self.trajectory.append({"turn": self.turn, "parsed": parsed, "observation": obs, "info": info})
@@ -352,18 +360,25 @@ class MultiTurnAgentEnv:
                 "answer": answer,
                 "em": em,
                 "f1": f1,
+                "exec_error": False,
                 "truncated": False,
             }
             self.trajectory.append({"turn": self.turn, "parsed": parsed, "observation": "", "info": info})
             return StepResult(observation="", reward=em, done=True, info=info)
 
         # Tool call
+        exec_error = False
         if parsed.tool_name == "wiki_search":
-            tool_out = self._run_wiki_search(parsed.tool_args["query"], parsed.tool_args["top_k"])
+            try:
+                tool_out = self._run_wiki_search(parsed.tool_args["query"], parsed.tool_args["top_k"])
+            except Exception as exc:
+                tool_out = f"Search error: {exc}"
+            exec_error = tool_out.startswith("Search error:")
         elif parsed.tool_name == "python_exec":
-            tool_out = self._run_python_exec(parsed.tool_args["code"])
+            tool_out, exec_error = self._run_python_exec_with_status(parsed.tool_args["code"])
         else:
             tool_out = f"Unsupported tool: {parsed.tool_name}"
+            exec_error = True
 
         obs = format_tool_response(tool_out)
         self.messages.append({"role": "user", "content": obs})
@@ -375,6 +390,7 @@ class MultiTurnAgentEnv:
             "action_kind": "tool_call",
             "tool_name": parsed.tool_name,
             "tool_args": parsed.tool_args,
+            "exec_error": exec_error,
             "truncated": truncated,
         }
         self.trajectory.append({"turn": self.turn, "parsed": parsed, "observation": obs, "info": info})

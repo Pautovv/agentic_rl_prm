@@ -1,4 +1,4 @@
-# Stage 2: Multi-Turn Agentic RL (GRPO) Configuration for Qwen2.5-3B-Instruct on Colab A100 40GB
+# Stage 3: Multi-Turn Agentic RL (GRPO) Configuration for Qwen2.5-3B-Instruct on Colab A100 40GB (with L4 24GB fallback)
 drive_project_dir: /content/drive/MyDrive/agentic_rl_prm
 artifacts_dir: ./artifacts
 
@@ -7,8 +7,8 @@ model:
   torch_dtype: bfloat16
   attn_implementation: sdpa
   use_lora: true
-  lora_r: 32
-  lora_alpha: 64
+  lora_r: 16
+  lora_alpha: 32
   lora_dropout: 0.05
   lora_target_modules:
     - q_proj
@@ -21,20 +21,24 @@ model:
 
 rollout:
   engine: vllm
-  gpu_memory_utilization: 0.45
+  enable_sleep_mode: true
+  gpu_memory_utilization: 0.35
   max_model_len: 4096
   max_turns: 5
   max_new_tokens_per_turn: 512
   temperature: 0.7
   top_p: 0.95
-  group_size: 8
+  group_size: 6
 
 training:
   seed: 42
   num_epochs: 1
-  max_steps: 600
+  max_steps: 400
   prompts_per_step: 8
-  gradient_accumulation_steps: 4
+  micro_batch_size: 2
+  l4_micro_batch_size: 1
+  l4_max_seq_len: 3072
+  num_grpo_epochs: 1
   learning_rate: 1.0e-5
   weight_decay: 0.01
   warmup_ratio: 0.05
@@ -43,18 +47,18 @@ training:
   kl_coef: 0.04
   clip_eps: 0.2
   gradient_checkpointing: true
-  save_steps: 50
-  eval_steps: 50
+  save_steps: 25
   resume_from_checkpoint: auto
 
 reward:
-  em_weight: 1.0
-  f1_weight: 0.3
-  format_bonus: 0.1
-  format_penalty: -0.5
+  em_weight: 0.5
+  f1_weight: 0.5
+  step_penalty: 0.08
+  min_efficiency: 0.2
+  error_penalty: 0.2
 
 logging:
   wandb_project: agentic-rl-prm
   run_name: grpo-qwen2.5-3b-multiturn
-  log_steps: 5
+  log_steps: 1
   output_dir: /content/drive/MyDrive/agentic_rl_prm/checkpoints/grpo

@@ -189,7 +189,7 @@ def python_exec(
                 start_new_session=True,
             )
 
-            poll_interval = 0.015
+            poll_interval = 0.004
             while True:
                 returncode = proc.poll()
                 if returncode is not None:
