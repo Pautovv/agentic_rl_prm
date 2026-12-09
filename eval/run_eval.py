@@ -34,6 +34,15 @@ from utils.io import ensure_dir, read_jsonl, write_json_atomic
 
 STOP_SEQUENCES = ["</tool_call>", "</answer>"]
 SUPPORTED_MODES = ("zero_shot", "grpo", "majority_voting", "beam_search")
+CHAT_SPECIAL_TOKENS = ("<|im_end|>", "<|endoftext|>", "<|im_start|>", "<|end_of_text|>")
+
+
+def clean_model_output(text: str) -> str:
+    """Strip chat/EOS special tokens while preserving XML protocol tags (`</tool_call>`, `</answer>`)."""
+    cleaned = text
+    for tok in CHAT_SPECIAL_TOKENS:
+        cleaned = cleaned.replace(tok, "")
+    return cleaned.strip()
 
 
 def resolve_eval_dir(cfg: dict[str, Any]) -> Path:
@@ -60,6 +69,7 @@ def build_sampling_kwargs(
         "max_tokens": int(max_tokens),
         "stop": list(STOP_SEQUENCES),
         "include_stop_str_in_output": True,
+        "skip_special_tokens": False,
         "seed": int(seed),
     }
 
@@ -179,7 +189,18 @@ class VLLMGenerator:
         if self.lora_request is not None:
             gen_kwargs["lora_request"] = self.lora_request
         req_outputs = self.llm.generate(prompts, params, **gen_kwargs)
-        return [out.outputs[0].text if out.outputs else "" for out in req_outputs]
+        results: list[str] = []
+        for out in req_outputs:
+            if not out.outputs:
+                results.append("")
+                continue
+            comp = out.outputs[0]
+            cleaned = clean_model_output(comp.text)
+            stop_reason = getattr(comp, "stop_reason", None)
+            if isinstance(stop_reason, str) and stop_reason in STOP_SEQUENCES and not cleaned.endswith(stop_reason):
+                cleaned = f"{cleaned}{stop_reason}"
+            results.append(cleaned)
+        return results
 
 
 def _default_prompt_formatter(messages: list[dict[str, str]]) -> str:

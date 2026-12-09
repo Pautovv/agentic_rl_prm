@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from env.gym_env import MultiTurnAgentEnv
+from env.gym_env import MultiTurnAgentEnv, parse_agent_response
 from eval.metrics import (
     compute_dataset_metrics,
     compute_em,
@@ -18,6 +18,7 @@ from eval.metrics import (
 from eval.run_eval import (
     STOP_SEQUENCES,
     build_sampling_kwargs,
+    clean_model_output,
     load_completed_episodes,
     run_batched_episodes,
 )
@@ -35,8 +36,32 @@ def test_sampling_kwargs_stop_sequences() -> None:
     kw = build_sampling_kwargs("zero_shot", temperature=0.0, max_tokens=512, seed=42)
     assert kw["stop"] == STOP_SEQUENCES
     assert kw["include_stop_str_in_output"] is True
+    assert kw["skip_special_tokens"] is False
     assert kw["temperature"] == 0.0
     assert kw["top_p"] == 1.0
+
+
+def test_clean_model_output_preserves_tool_call_and_strips_chat_tokens() -> None:
+    raw_tc = (
+        '<|im_start|>assistant\n<think>Search first.</think>\n'
+        '<tool_call>{"name": "wiki_search", "arguments": {"query": "David O. Russell", "top_k": 3}}'
+        '</tool_call><|im_end|><|endoftext|>'
+    ).replace("<|im_start|>assistant\n", "<|im_start|>")
+    cleaned_tc = clean_model_output(raw_tc)
+    assert "<|im_end|>" not in cleaned_tc
+    assert "<|endoftext|>" not in cleaned_tc
+    assert "<|im_start|>" not in cleaned_tc
+    assert cleaned_tc.endswith("</tool_call>")
+    parsed_tc = parse_agent_response(cleaned_tc)
+    assert parsed_tc.is_valid and parsed_tc.kind == "tool_call"
+    assert parsed_tc.tool_name == "wiki_search"
+    assert parsed_tc.tool_args == {"query": "David O. Russell", "top_k": 3}
+
+    raw_ans = "<think>Done.</think>\n<answer>no</answer><|im_end|><|end_of_text|>"
+    cleaned_ans = clean_model_output(raw_ans)
+    assert cleaned_ans.endswith("</answer>")
+    parsed_ans = parse_agent_response(cleaned_ans)
+    assert parsed_ans.is_valid and parsed_ans.answer == "no"
 
 
 def test_batched_multiturn_rollout_and_metrics(tmp_path: Path) -> None:

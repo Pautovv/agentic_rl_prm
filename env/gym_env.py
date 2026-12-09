@@ -35,7 +35,8 @@ Available tools:
 Rules:
 - Never output text outside `<think>`, `<tool_call>`, or `<answer>`.
 - Never emit `<tool_response>` yourself; tool outputs are provided by the environment.
-- Never emit both `<tool_call>` and `<answer>` in the same turn."""
+- Never emit both `<tool_call>` and `<answer>` in the same turn.
+- Inside `<answer>...</answer>`, give the shortest possible final answer only (just the name, date, number, entity, or strictly "yes"/"no" for yes/no questions — no full sentences or extra words)."""
 
 _RESPONSE_PATTERN = re.compile(
     r"^\s*<think>(?P<think>.*?)</think>\s*"
