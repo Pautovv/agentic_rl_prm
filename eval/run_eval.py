@@ -10,6 +10,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
+# Prevent JAX/XLA/TF from preallocating GPU VRAM in vLLM processes on Colab
+os.environ.setdefault("JAX_PLATFORMS", "cpu")
+os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+os.environ.setdefault("TF_FORCE_GPU_ALLOW_GROWTH", "true")
+os.environ.setdefault("USE_TF", "0")
+os.environ.setdefault("USE_FLAX", "0")
+os.environ.setdefault("USE_JAX", "0")
+
 from env.gym_env import MultiTurnAgentEnv
 from env.retriever import HybridRetriever
 from eval.metrics import (
