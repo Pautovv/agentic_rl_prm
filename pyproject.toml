@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic_rl_prm"
+version = "0.1.0"
+description = "Multi-Turn Agentic RL (GRPO) + Agentic PRM + Test-Time Compute Scaling for Qwen2.5-3B-Instruct"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "python-dotenv>=1.0",
+    "psutil>=5.9",
+    "tqdm>=4.66",
+    "datasets>=2.19",
+    "huggingface_hub>=0.23",
+    "torch>=2.2",
+    "transformers>=4.44",
+    "sentence-transformers>=3.0",
+    "faiss-cpu>=1.8",
+    "bm25s>=0.2",
+]
+
+[tool.setuptools.packages.find]
+include = ["env*", "utils*", "rl*", "prm*", "inference*", "eval*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-ra"

@@ -1,0 +1,41 @@
+# Stage 3: Agentic Process Reward Model (PRM) Configuration for Colab A100 40GB
+drive_project_dir: /content/drive/MyDrive/agentic_rl_prm
+artifacts_dir: ./artifacts
+
+model:
+  base_model: Qwen/Qwen2.5-3B-Instruct
+  torch_dtype: bfloat16
+  attn_implementation: sdpa
+  use_lora: true
+  lora_r: 32
+  lora_alpha: 64
+  lora_dropout: 0.05
+  num_labels: 1  # scalar step correctness probability in [0, 1]
+
+data:
+  rollout_trajectories_path: /content/drive/MyDrive/agentic_rl_prm/data/prm_rollouts.jsonl
+  step_labels_path: /content/drive/MyDrive/agentic_rl_prm/data/prm_step_labels.jsonl
+  num_mc_rollouts_per_step: 4
+  max_seq_len: 3072
+  val_ratio: 0.1
+  seed: 42
+
+training:
+  num_epochs: 2
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 8
+  learning_rate: 2.0e-5
+  weight_decay: 0.01
+  warmup_ratio: 0.05
+  lr_scheduler_type: cosine
+  loss_type: bce_with_logits
+  gradient_checkpointing: true
+  save_steps: 100
+  eval_steps: 100
+  resume_from_checkpoint: auto
+
+logging:
+  wandb_project: agentic-rl-prm
+  run_name: prm-qwen2.5-3b
+  log_steps: 10
+  output_dir: /content/drive/MyDrive/agentic_rl_prm/checkpoints/prm

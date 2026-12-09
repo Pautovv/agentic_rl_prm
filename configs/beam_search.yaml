@@ -1,0 +1,31 @@
+# Stage 4: PRM-Guided Beam Search & Test-Time Compute Scaling Configuration
+drive_project_dir: /content/drive/MyDrive/agentic_rl_prm
+artifacts_dir: ./artifacts
+
+policy:
+  model_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/grpo/latest
+  fallback_base_model: Qwen/Qwen2.5-3B-Instruct
+  engine: vllm
+  gpu_memory_utilization: 0.50
+  max_model_len: 4096
+  temperature: 0.7
+  top_p: 0.95
+  max_new_tokens_per_turn: 512
+
+prm:
+  model_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/prm/latest
+  batch_size: 8
+  torch_dtype: bfloat16
+  score_aggregation: product  # product | min | last
+
+search:
+  max_turns: 5
+  beam_width: 4         # B: surviving beams per turn
+  candidates_per_beam: 3  # K: expansions sampled per beam
+  compute_budgets: [1, 4, 8, 16]
+  seed: 42
+
+eval:
+  splits_dir: /content/drive/MyDrive/agentic_rl_prm/artifacts/splits
+  output_dir: /content/drive/MyDrive/agentic_rl_prm/eval
+  resume: true
