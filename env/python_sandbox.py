@@ -25,8 +25,9 @@ import sys
 def _apply_limits(mem_bytes: int, cpu_sec: int) -> None:
     try:
         soft, hard = resource.getrlimit(resource.RLIMIT_CPU)
-        target_cpu = cpu_sec if hard == resource.RLIM_INFINITY else min(cpu_sec, hard)
-        resource.setrlimit(resource.RLIMIT_CPU, (target_cpu, target_cpu))
+        target_soft = cpu_sec if hard == resource.RLIM_INFINITY else min(cpu_sec, hard)
+        target_hard = (cpu_sec + 1) if hard == resource.RLIM_INFINITY else min(cpu_sec + 1, hard)
+        resource.setrlimit(resource.RLIMIT_CPU, (target_soft, target_hard))
     except (ValueError, OSError):
         pass
 
