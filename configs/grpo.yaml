@@ -38,6 +38,7 @@ training:
   micro_batch_size: 2
   l4_micro_batch_size: 1
   l4_max_seq_len: 3072
+  l4_gpu_memory_utilization: 0.45
   num_grpo_epochs: 1
   learning_rate: 1.0e-5
   weight_decay: 0.01

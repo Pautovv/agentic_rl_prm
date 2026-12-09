@@ -49,6 +49,8 @@ def detect_gpu_profile(cfg: dict[str, Any]) -> dict[str, Any]:
     l4_mb = int(train_cfg.get("l4_micro_batch_size", 1))
     default_seq = int(rollout_cfg.get("max_model_len", 4096))
     l4_seq = int(train_cfg.get("l4_max_seq_len", 3072))
+    default_vllm_util = float(rollout_cfg.get("gpu_memory_utilization", 0.35))
+    l4_vllm_util = float(train_cfg.get("l4_gpu_memory_utilization", 0.45))
 
     if torch.cuda.is_available():
         props = torch.cuda.get_device_properties(0)
@@ -57,12 +59,16 @@ def detect_gpu_profile(cfg: dict[str, Any]) -> dict[str, Any]:
         is_l4_fallback = total_gb < 36.0
         micro_batch_size = l4_mb if is_l4_fallback else default_mb
         max_seq_len = min(default_seq, l4_seq) if is_l4_fallback else default_seq
+        vllm_gpu_util = max(default_vllm_util, l4_vllm_util) if is_l4_fallback else default_vllm_util
+        enforce_eager = is_l4_fallback
     else:
         total_gb = 0.0
         gpu_name = "cpu"
         is_l4_fallback = False
         micro_batch_size = default_mb
         max_seq_len = default_seq
+        vllm_gpu_util = default_vllm_util
+        enforce_eager = False
 
     return {
         "gpu_name": gpu_name,
@@ -70,6 +76,8 @@ def detect_gpu_profile(cfg: dict[str, Any]) -> dict[str, Any]:
         "is_l4_fallback": is_l4_fallback,
         "micro_batch_size": max(1, micro_batch_size),
         "max_seq_len": max(512, max_seq_len),
+        "vllm_gpu_memory_utilization": round(vllm_gpu_util, 3),
+        "vllm_enforce_eager": enforce_eager,
     }
 
 
@@ -404,10 +412,14 @@ def train_grpo(args: argparse.Namespace) -> dict[str, Any]:
         shutil.rmtree(checkpoint_dir, ignore_errors=True)
         ensure_dir(checkpoint_dir)
 
+    vllm_gpu_util = float(gpu_profile["vllm_gpu_memory_utilization"])
+    vllm_enforce_eager = bool(gpu_profile["vllm_enforce_eager"])
+
     print(
         f"[GRPO Init] GPU={gpu_profile['gpu_name']} ({gpu_profile['total_vram_gb']:.2f} GB) | "
         f"L4_fallback={gpu_profile['is_l4_fallback']} | micro_batch={micro_batch_size} | "
-        f"max_seq_len={max_seq_len} | G={group_size} | prompts/step={prompts_per_step} | "
+        f"max_seq_len={max_seq_len} | vllm_util={vllm_gpu_util} | eager={vllm_enforce_eager} | "
+        f"G={group_size} | prompts/step={prompts_per_step} | "
         f"max_steps={max_steps} | questions={len(ordered_questions)}"
     )
 
@@ -420,11 +432,13 @@ def train_grpo(args: argparse.Namespace) -> dict[str, Any]:
     vllm_engine = VLLMRolloutEngine(
         model_name=model_name,
         max_model_len=max_seq_len,
-        gpu_memory_utilization=float(rollout_cfg.get("gpu_memory_utilization", 0.35)),
+        gpu_memory_utilization=vllm_gpu_util,
         max_new_tokens=max_new_tokens,
         enable_sleep_mode=bool(rollout_cfg.get("enable_sleep_mode", True)),
         enable_lora=True,
         max_lora_rank=max(32, lora_r),
+        enforce_eager=vllm_enforce_eager,
+        max_num_seqs=64 if gpu_profile["is_l4_fallback"] else None,
         seed=seed,
     )
     vllm_engine.sleep(level=1)

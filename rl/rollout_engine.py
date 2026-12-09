@@ -268,6 +268,8 @@ class VLLMRolloutEngine:
         enable_sleep_mode: bool = True,
         enable_lora: bool = True,
         max_lora_rank: int = 32,
+        enforce_eager: bool = False,
+        max_num_seqs: int | None = None,
         lora_path: str | None = None,
         seed: int = 42,
     ) -> None:
@@ -293,9 +295,12 @@ class VLLMRolloutEngine:
             "max_model_len": self.max_model_len,
             "gpu_memory_utilization": float(gpu_memory_utilization),
             "enable_sleep_mode": self.enable_sleep_mode,
+            "enforce_eager": bool(enforce_eager),
             "seed": int(seed),
             "trust_remote_code": False,
         }
+        if max_num_seqs is not None:
+            llm_kwargs["max_num_seqs"] = int(max_num_seqs)
         if self.enable_lora:
             llm_kwargs["enable_lora"] = True
             llm_kwargs["max_lora_rank"] = int(max_lora_rank)
