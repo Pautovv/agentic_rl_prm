@@ -421,16 +421,35 @@ def _init_wandb(cfg: dict[str, Any], *, smoke_test: bool, disabled: bool) -> Any
         return None
 
 
-def _build_optimizer(model: ProcessRewardModel, *, lr: float, weight_decay: float) -> torch.optim.Optimizer:
-    params = [p for p in model.parameters() if p.requires_grad]
+def _build_optimizer(
+    model: ProcessRewardModel,
+    *,
+    lr: float,
+    head_lr: float | None = None,
+    weight_decay: float = 0.01,
+) -> torch.optim.Optimizer:
+    head_params = [p for p in model.value_head.parameters() if p.requires_grad]
+    backbone_params = [p for p in model.backbone.parameters() if p.requires_grad]
+    resolved_head_lr = float(head_lr if head_lr is not None else lr * 5.0)
+
+    param_groups: list[dict[str, Any]] = []
+    if backbone_params:
+        param_groups.append({"params": backbone_params, "lr": float(lr), "weight_decay": weight_decay})
+    if head_params:
+        param_groups.append({"params": head_params, "lr": resolved_head_lr, "weight_decay": weight_decay})
+    if not param_groups:
+        param_groups.append(
+            {"params": [p for p in model.parameters() if p.requires_grad], "lr": float(lr), "weight_decay": weight_decay}
+        )
+
     if torch.cuda.is_available():
         try:
             from bitsandbytes.optim import PagedAdamW8bit
 
-            return PagedAdamW8bit(params, lr=lr, weight_decay=weight_decay)
+            return PagedAdamW8bit(param_groups, lr=lr, weight_decay=weight_decay)
         except ImportError:
             pass
-    return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
+    return torch.optim.AdamW(param_groups, lr=lr, weight_decay=weight_decay)
 
 
 def train_prm(args: argparse.Namespace) -> dict[str, Any]:
@@ -469,6 +488,7 @@ def train_prm(args: argparse.Namespace) -> dict[str, Any]:
     eval_batch_size = int(train_cfg.get("eval_batch_size", 4))
     log_steps = int(log_cfg.get("log_steps", 5))
     lr = float(args.lr or train_cfg.get("learning_rate", 5.0e-5))
+    head_lr = float(args.head_lr or train_cfg.get("head_learning_rate", lr * 5.0))
     weight_decay = float(train_cfg.get("weight_decay", 0.01))
     warmup_ratio = float(train_cfg.get("warmup_ratio", 0.05))
     max_grad_norm = float(train_cfg.get("max_grad_norm", 1.0))
@@ -505,7 +525,7 @@ def train_prm(args: argparse.Namespace) -> dict[str, Any]:
         f"train_trajs={len(train_ds)} (qids={len(train_qids)}, dropped={train_ds.dropped}) | "
         f"val_trajs={len(val_ds)} (qids={len(val_qids)}, dropped={val_ds.dropped}) | "
         f"micro_batch={micro_batch_size} | grad_accum={grad_accum} (eff={micro_batch_size * grad_accum}) | "
-        f"epochs={num_epochs} | max_seq_len={max_seq_len} | output={output_dir}"
+        f"epochs={num_epochs} | lr={lr:.1e}, head_lr={head_lr:.1e} | max_seq_len={max_seq_len} | output={output_dir}"
     )
 
     collate_fn = lambda batch: collate_prm_batch(batch, pad_token_id=pad_id)
@@ -525,7 +545,7 @@ def train_prm(args: argparse.Namespace) -> dict[str, Any]:
     total_opt_steps = max(1, steps_per_epoch * num_epochs)
     warmup_steps = max(1, int(round(total_opt_steps * warmup_ratio)))
 
-    optimizer = _build_optimizer(model, lr=lr, weight_decay=weight_decay)
+    optimizer = _build_optimizer(model, lr=lr, head_lr=head_lr, weight_decay=weight_decay)
     scheduler = _build_cosine_schedule_with_warmup(
         optimizer,
         num_warmup_steps=warmup_steps,
@@ -741,6 +761,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--micro-batch-size", type=int, default=None)
     parser.add_argument("--grad-accum", type=int, default=None)
     parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--head-lr", type=float, default=None, help="Optional separate learning rate for PRM value_head.")
     parser.add_argument("--max-seq-len", type=int, default=None)
     parser.add_argument("--eval-steps", type=int, default=None)
     parser.add_argument("--limit", type=int, default=None, help="Limit total trajectories loaded.")

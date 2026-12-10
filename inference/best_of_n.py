@@ -707,6 +707,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--candidates-jsonl", type=str, default=None, help="Override Phase 1 raw candidates JSONL path.")
     parser.add_argument("--output", type=str, default=None, help="Override Phase 2 scored JSONL path.")
     parser.add_argument("--skip-generation", action="store_true", help="Skip Phase 1 and score existing candidates JSONL.")
+    parser.add_argument(
+        "--skip-scoring",
+        action="store_true",
+        help="Run Phase 1 generation only and exit after saving candidates JSONL so Phase 2 can run in a clean process with --skip-generation.",
+    )
     parser.add_argument("--resume", action="store_true", help="Force resume from existing candidates JSONL.")
     parser.add_argument("--no-resume", action="store_true", help="Ignore existing candidates JSONL and regenerate.")
     parser.add_argument("--smoke-test", action="store_true", help="Quick smoke test (defaults to --limit 10, disables W&B).")
@@ -845,6 +850,10 @@ def main() -> None:
             retriever.close()
             release_vllm_engine(engine)
             engine = None
+
+    if args.skip_scoring:
+        print(f"[Best-of-N Phase 1] --skip-scoring set; saved {len(raw_records)} candidate records to {candidates_jsonl}. Exiting before Phase 2.")
+        return
 
     # Phase 2: Load PRM after vLLM is completely freed from GPU
     print(f"[Best-of-N Phase 2] Loading PRM checkpoint from {prm_path} ...")

@@ -133,7 +133,7 @@ class ProcessRewardModel(nn.Module):
         self._accepts_use_cache = _supports_use_cache(backbone)
 
         linear = nn.Linear(self.hidden_size, 1)
-        nn.init.normal_(linear.weight, mean=0.0, std=0.02)
+        nn.init.normal_(linear.weight, mean=0.0, std=0.002)
         nn.init.zeros_(linear.bias)
         self.value_head = nn.Sequential(
             nn.Dropout(self.head_dropout),

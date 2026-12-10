@@ -448,3 +448,21 @@ def test_eval_resolve_lora_path(tmp_path: Path) -> None:
     assert resolve_lora_path(str(adapter_dir)) == str(adapter_dir)
     with pytest.raises(FileNotFoundError):
         resolve_lora_path(str(tmp_path / "does_not_exist"))
+
+
+def test_prm_small_head_init_and_optimizer_param_groups() -> None:
+    from prm.train_prm import _build_optimizer
+
+    torch.manual_seed(0)
+    backbone = TinyCausalBackbone(vocab_size=64, hidden_size=32)
+    prm = ProcessRewardModel(backbone, hidden_size=32, head_dropout=0.0)
+
+    head_linear = prm.value_head[-1]
+    assert isinstance(head_linear, nn.Linear)
+    assert float(head_linear.weight.std().item()) < 0.01
+    assert torch.all(head_linear.bias == 0.0)
+
+    opt = _build_optimizer(prm, lr=1e-4, head_lr=5e-4, weight_decay=0.01)
+    assert len(opt.param_groups) == 2
+    assert opt.param_groups[0]["lr"] == pytest.approx(1e-4)
+    assert opt.param_groups[1]["lr"] == pytest.approx(5e-4)

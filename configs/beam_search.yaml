@@ -19,7 +19,7 @@ policy:
 prm:
   model_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/prm/best
   batch_size: 8
-  beam_search_batch_size: 4
+  beam_search_batch_size: 2
   torch_dtype: bfloat16
   attn_implementation: sdpa
   score_agg: min

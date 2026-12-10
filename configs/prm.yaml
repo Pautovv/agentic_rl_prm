@@ -4,7 +4,7 @@ artifacts_dir: ./artifacts
 
 mc_collection:
   base_model: Qwen/Qwen2.5-3B-Instruct
-  policy_lora_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/grpo/step_00075/adapter
+  policy_lora_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/grpo/step_00050/adapter
   split: train
   num_questions: 700
   mc_rollouts_per_step: 4
@@ -45,22 +45,23 @@ model:
 data:
   dataset_path: /content/drive/MyDrive/agentic_rl_prm/data/prm_mc_dataset.jsonl
   max_seq_len: 2560
-  val_ratio: 0.1
+  val_ratio: 0.15
   seed: 42
 
 training:
   seed: 42
-  num_epochs: 3
+  num_epochs: 5
   micro_batch_size: 2
-  gradient_accumulation_steps: 16
-  learning_rate: 5.0e-5
+  gradient_accumulation_steps: 4
+  learning_rate: 1.0e-4
+  head_learning_rate: 5.0e-4
   weight_decay: 0.01
   warmup_ratio: 0.05
   lr_scheduler_type: cosine
   max_grad_norm: 1.0
   loss_type: bce_with_logits
   gradient_checkpointing: true
-  eval_steps: 50
+  eval_steps: 27
   eval_batch_size: 4
   metric_for_best_model: val_auroc
 

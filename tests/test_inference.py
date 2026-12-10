@@ -525,3 +525,17 @@ def test_beam_search_resume_skips_completed_and_handles_corrupted_tail(tmp_path:
     assert all(e["em"] == 1.0 for e in eps_all)
     assert not any("QA?" in p for p in seen_prompts)
     assert any("QB?" in p for p in seen_prompts)
+
+
+def test_inference_package_disables_jax_gpu_preallocation_and_skip_scoring_flag() -> None:
+    import os
+    import inference
+    import env
+    from inference.best_of_n import build_arg_parser
+
+    del inference, env
+    assert os.environ.get("JAX_PLATFORMS") == "cpu"
+    assert os.environ.get("XLA_PYTHON_CLIENT_PREALLOCATE") == "false"
+
+    args = build_arg_parser().parse_args(["--skip-scoring"])
+    assert args.skip_scoring is True
