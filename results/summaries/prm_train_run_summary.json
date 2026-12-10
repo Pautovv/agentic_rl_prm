@@ -1,0 +1,26 @@
+{
+  "data_path": "/content/drive/MyDrive/agentic_rl_prm/data/prm_mc_dataset.jsonl",
+  "output_dir": "/content/drive/MyDrive/agentic_rl_prm/checkpoints/prm",
+  "best_checkpoint_dir": "/content/drive/MyDrive/agentic_rl_prm/checkpoints/prm/best",
+  "train_trajectories": 212,
+  "val_trajectories": 38,
+  "global_steps": 135,
+  "vram_peak_gb": 10.604,
+  "best_val_metrics": {
+    "val_loss": 0.607781,
+    "val_auroc": 0.619403,
+    "val_spearman": 0.239851,
+    "val_brier": 0.177296,
+    "num_val_steps": 95
+  },
+  "last_train_log": {
+    "step": 135,
+    "epoch": 5,
+    "prm/train_loss": 0.36252,
+    "prm/grad_norm": 6.6473,
+    "prm/lr": 0.0,
+    "sys/vram_peak_gb": 10.604,
+    "sys/step_time_sec": 7.87
+  },
+  "wandb_url": "https://forge.coreweave.com/wandb/ch3romanii-ch3romanii/agentic-rl-prm/runs/rylh1gli"
+}

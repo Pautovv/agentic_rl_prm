@@ -266,3 +266,32 @@ def test_resume_skips_completed_and_handles_corrupted_tail(tmp_path: Path) -> No
     assert all("Q0?" not in p and "Q1?" not in p for p in seen_prompts)
     assert [ep["question_id"] for ep in eps] == ["q0", "q1", "q2", "q3"]
     assert compute_dataset_metrics(eps)["em"] == 0.75
+
+
+def test_compute_scaling_curve_exact_combinatorial_estimator() -> None:
+    from eval.analyze_results import compute_scaling_curve
+
+    scored = [
+        {
+            "question_id": "q1",
+            "source": "hotpotqa",
+            "question": "Q1?",
+            "gold_answer": "yes",
+            "answer_aliases": [],
+            "candidates": [
+                {"answered": True, "predicted_answer": "no", "em": 0.0, "f1": 0.0, "prm_scores": {"min": 0.2, "mean": 0.2, "product": 0.2, "last": 0.2}},
+                {"answered": True, "predicted_answer": "no", "em": 0.0, "f1": 0.0, "prm_scores": {"min": 0.3, "mean": 0.3, "product": 0.3, "last": 0.3}},
+                {"answered": True, "predicted_answer": "yes", "em": 1.0, "f1": 1.0, "prm_scores": {"min": 0.9, "mean": 0.9, "product": 0.9, "last": 0.9}},
+            ],
+        }
+    ]
+    curve = compute_scaling_curve(scored, ks=(1, 2, 3))
+    # k=1: average across 3 singletons -> 1/3
+    assert abs(curve["prm_bon_last"]["1"]["overall"]["em"] - 0.3333) < 1e-3
+    assert abs(curve["oracle_pass_at_n"]["1"]["overall"]["em"] - 0.3333) < 1e-3
+    # k=2: PRM picks "yes" whenever it is in the pair (2 out of 3 pairs) -> 2/3
+    assert abs(curve["prm_bon_last"]["2"]["overall"]["em"] - 0.6667) < 1e-3
+    # k=3: PRM picks "yes" (1.0), whereas majority voting picks "no" (2 votes vs 1) -> 0.0
+    assert curve["prm_bon_last"]["3"]["overall"]["em"] == 1.0
+    assert curve["majority_voting"]["3"]["overall"]["em"] == 0.0
+    assert curve["oracle_pass_at_n"]["3"]["overall"]["em"] == 1.0

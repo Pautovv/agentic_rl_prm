@@ -1,0 +1,48 @@
+{
+  "mode": "grpo",
+  "split": "test",
+  "model": "Qwen/Qwen2.5-3B-Instruct",
+  "lora_path": "/content/drive/MyDrive/agentic_rl_prm/checkpoints/grpo/step_00120/adapter",
+  "temperature": 0.0,
+  "max_turns": 5,
+  "output_jsonl": "/content/drive/MyDrive/agentic_rl_prm/eval/grpo_3b_step_00120_test.jsonl",
+  "wandb_url": "https://forge.coreweave.com/wandb/ch3romanii-ch3romanii/agentic-rl-prm/runs/6hg9m017",
+  "metrics": {
+    "overall": {
+      "num_episodes": 1000,
+      "em": 0.202,
+      "f1": 0.2884,
+      "avg_turns": 2.934,
+      "avg_wiki_search": 1.55,
+      "avg_python_exec": 0.011,
+      "syntax_error_turn_rate": 0.1864,
+      "syntax_error_episode_rate": 0.238,
+      "tool_call_error_rate": 0.2591,
+      "max_turns_no_answer_rate": 0.174
+    },
+    "hotpotqa": {
+      "num_episodes": 500,
+      "em": 0.302,
+      "f1": 0.4158,
+      "avg_turns": 2.536,
+      "avg_wiki_search": 1.308,
+      "avg_python_exec": 0.004,
+      "syntax_error_turn_rate": 0.1167,
+      "syntax_error_episode_rate": 0.128,
+      "tool_call_error_rate": 0.1831,
+      "max_turns_no_answer_rate": 0.072
+    },
+    "musique": {
+      "num_episodes": 500,
+      "em": 0.102,
+      "f1": 0.1611,
+      "avg_turns": 3.332,
+      "avg_wiki_search": 1.792,
+      "avg_python_exec": 0.018,
+      "syntax_error_turn_rate": 0.2395,
+      "syntax_error_episode_rate": 0.348,
+      "tool_call_error_rate": 0.306,
+      "max_turns_no_answer_rate": 0.276
+    }
+  }
+}
