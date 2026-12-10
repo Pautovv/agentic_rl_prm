@@ -539,3 +539,45 @@ def test_inference_package_disables_jax_gpu_preallocation_and_skip_scoring_flag(
 
     args = build_arg_parser().parse_args(["--skip-scoring"])
     assert args.skip_scoring is True
+
+
+def test_beam_search_sleep_mode_offload_sequence(monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+    import inference.beam_search as bs_mod
+
+    events: list[str] = []
+
+    class FakeEngine:
+        enable_sleep_mode = True
+
+        def sleep(self, level: int = 1) -> None:
+            events.append(f"sleep:{level}")
+
+        def wake_up(self) -> None:
+            events.append("wake_up")
+
+    class FakeModel:
+        def to(self, device: str) -> "FakeModel":
+            events.append(f"to:{device}")
+            return self
+
+    def fake_score_steps(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        events.append("score")
+        return [{"step_scores": [0.75]}]
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: events.append("empty_cache"))
+    monkeypatch.setattr(bs_mod, "score_steps", fake_score_steps)
+
+    scorer = OffloadablePRMScorer(
+        FakeModel(),
+        MockQwenChatTokenizer(),
+        offload_to_cpu=True,
+        vllm_engine=FakeEngine(),
+    )
+    out = scorer.score([[{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]])
+    assert out == [{"step_scores": [0.75]}]
+    assert events == ["sleep:1", "to:cuda:0", "score", "to:cpu", "empty_cache", "wake_up"]
+
+    parsed = bs_mod.build_arg_parser().parse_args(["--vllm-sleep-mode"])
+    assert parsed.vllm_sleep_mode is True

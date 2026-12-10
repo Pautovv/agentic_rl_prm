@@ -176,6 +176,17 @@ def _resolve_torch_dtype(dtype_name: str | torch.dtype) -> torch.dtype:
     return mapping[key]
 
 
+def resolve_cuda_amp_dtype(requested: str | torch.dtype = "bfloat16") -> torch.dtype:
+    """Resolve dtype, falling back from bfloat16 to float16 on pre-Ampere GPUs (e.g. T4 sm_75)."""
+    dtype = _resolve_torch_dtype(requested)
+    if dtype == torch.bfloat16 and torch.cuda.is_available():
+        major, minor = torch.cuda.get_device_capability(0)
+        if int(major) < 8:
+            print(f"[PRM] GPU compute capability {major}.{minor} (<8.0) detected; falling back from bfloat16 to float16.")
+            return torch.float16
+    return dtype
+
+
 def build_prm_model_from_config(
     cfg: dict[str, Any],
     *,
@@ -189,7 +200,7 @@ def build_prm_model_from_config(
     model_cfg = cfg.get("model", {})
     train_cfg = cfg.get("training", {})
     base_name = str(model_name or model_cfg.get("base_model", "Qwen/Qwen2.5-3B-Instruct"))
-    torch_dtype = _resolve_torch_dtype(model_cfg.get("torch_dtype", "bfloat16"))
+    torch_dtype = resolve_cuda_amp_dtype(model_cfg.get("torch_dtype", "bfloat16"))
     attn_impl = str(model_cfg.get("attn_implementation", "sdpa"))
     hf_token = os.environ.get("HF_TOKEN") or None
 
@@ -333,7 +344,7 @@ def load_prm_checkpoint(
     resolved_dir = _resolve_prm_ckpt_dir(ckpt_dir)
     prm_cfg = json.loads((resolved_dir / "prm_config.json").read_text(encoding="utf-8"))
     base_name = str(base_model or prm_cfg.get("base_model", "Qwen/Qwen2.5-3B-Instruct"))
-    dtype = _resolve_torch_dtype(torch_dtype)
+    dtype = resolve_cuda_amp_dtype(torch_dtype)
     hf_token = os.environ.get("HF_TOKEN") or None
 
     adapter_dir = resolved_dir / "adapter"
@@ -457,7 +468,8 @@ def score_steps(
                         attention_mask[row_idx, : len(ids)] = 1
 
                 if target_device.type == "cuda":
-                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    amp_dtype = resolve_cuda_amp_dtype(torch.bfloat16)
+                    with torch.amp.autocast("cuda", dtype=amp_dtype):
                         token_logits = model(input_ids=input_ids, attention_mask=attention_mask)
                 else:
                     token_logits = model(input_ids=input_ids, attention_mask=attention_mask)

@@ -62,6 +62,7 @@ class OffloadablePRMScorer:
         batch_size: int = 4,
         offload_to_cpu: bool = True,
         cuda_device: str = "cuda:0",
+        vllm_engine: Any = None,
     ) -> None:
         self.model = model
         self.tokenizer = tokenizer
@@ -69,6 +70,7 @@ class OffloadablePRMScorer:
         self.batch_size = max(1, int(batch_size))
         self.offload_to_cpu = bool(offload_to_cpu)
         self.cuda_device = str(cuda_device)
+        self.vllm_engine = vllm_engine
 
     def score(self, trajectories: Sequence[Sequence[dict[str, str]]]) -> list[dict[str, Any]]:
         """Score a batch of message prefixes, offloading back to CPU if configured."""
@@ -77,6 +79,10 @@ class OffloadablePRMScorer:
 
         use_offload = self.offload_to_cpu and torch.cuda.is_available()
         if use_offload:
+            put_to_sleep = False
+            if self.vllm_engine is not None and getattr(self.vllm_engine, "enable_sleep_mode", False):
+                self.vllm_engine.sleep(level=1)
+                put_to_sleep = True
             self.model.to(self.cuda_device)
             try:
                 return score_steps(
@@ -92,6 +98,8 @@ class OffloadablePRMScorer:
                 self.model.to("cpu")
                 gc.collect()
                 torch.cuda.empty_cache()
+                if put_to_sleep and self.vllm_engine is not None:
+                    self.vllm_engine.wake_up()
 
         target_dev = self.cuda_device if torch.cuda.is_available() else None
         return score_steps(
@@ -446,7 +454,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--prm-offload",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Keep PRM on CPU and move to GPU only during batch scoring (default True for L4 safety).",
+        help="Keep PRM on CPU and move to GPU only during batch scoring (default True for L4/T4 safety).",
+    )
+    parser.add_argument(
+        "--vllm-sleep-mode",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Offload vLLM to CPU via sleep mode while PRM scores (auto-enabled on <18GB GPUs such as T4).",
     )
     parser.add_argument("--limit", type=int, default=None, help="Optional cap on evaluation questions.")
     parser.add_argument("--no-stratify", action="store_true", help="Take first --limit questions without source stratification.")
@@ -497,6 +511,18 @@ def main() -> None:
     max_num_seqs = int(policy_cfg.get("vllm_max_num_seqs", 64))
     seed = int(args.seed if args.seed is not None else bs_cfg.get("seed", 42))
     prm_offload = bool(args.prm_offload) if args.prm_offload is not None else bool(prm_cfg.get("offload_to_cpu", True))
+    gpu_total_gb = (
+        float(torch.cuda.get_device_properties(0).total_memory) / (1024.0**3)
+        if torch.cuda.is_available()
+        else 0.0
+    )
+    use_vllm_sleep = (
+        bool(args.vllm_sleep_mode)
+        if args.vllm_sleep_mode is not None
+        else (0.0 < gpu_total_gb < 18.0)
+    )
+    if use_vllm_sleep and args.gpu_memory_utilization is None:
+        gpu_mem_util = max(gpu_mem_util, 0.70)
     torch_dtype = str(prm_cfg.get("torch_dtype", "bfloat16"))
     attn_impl = str(prm_cfg.get("attn_implementation", "sdpa"))
 
@@ -518,7 +544,7 @@ def main() -> None:
     print(
         f"[BeamSearch Init] split={split_name} | questions={len(questions)}/{len(all_questions)} | "
         f"B={beam_width} | K={branch_factor} | agg={score_agg} | prm_offload={prm_offload} | "
-        f"model={base_model} | lora={lora_path} | prm={prm_path} | vllm_mem={gpu_mem_util}"
+        f"vllm_sleep={use_vllm_sleep} | model={base_model} | lora={lora_path} | prm={prm_path} | vllm_mem={gpu_mem_util}"
     )
 
     completed_before = load_jsonl_records_by_qid(output_jsonl) if use_resume else {}
@@ -555,7 +581,7 @@ def main() -> None:
                 max_model_len=max_seq_len,
                 gpu_memory_utilization=gpu_mem_util,
                 max_new_tokens=max_new_tokens,
-                enable_sleep_mode=False,
+                enable_sleep_mode=use_vllm_sleep,
                 enable_lora=bool(lora_path),
                 max_lora_rank=max_lora_rank,
                 enforce_eager=enforce_eager,
@@ -577,6 +603,7 @@ def main() -> None:
                 max_seq_len=max_seq_len,
                 batch_size=prm_batch_size,
                 offload_to_cpu=prm_offload,
+                vllm_engine=engine,
             )
             episodes = run_beam_search(
                 questions,

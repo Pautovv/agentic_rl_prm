@@ -34,6 +34,7 @@ from prm.model import (
     build_prm_step_sequence,
     compute_prm_step_loss,
     load_prm_checkpoint,
+    resolve_cuda_amp_dtype,
     save_prm_checkpoint,
     score_steps,
 )
@@ -266,6 +267,8 @@ def evaluate_prm(
     model: ProcessRewardModel,
     dataloader: DataLoader,
     device: torch.device,
+    *,
+    amp_dtype: torch.dtype | None = None,
 ) -> dict[str, float | None]:
     """Evaluate PRM on validation DataLoader without gradient tracking."""
     was_training = model.training
@@ -274,6 +277,7 @@ def evaluate_prm(
     total_steps = 0.0
     all_probs: list[np.ndarray] = []
     all_targets: list[np.ndarray] = []
+    resolved_amp = amp_dtype or resolve_cuda_amp_dtype(torch.bfloat16)
 
     try:
         with torch.no_grad():
@@ -284,7 +288,7 @@ def evaluate_prm(
                 step_targets = batch["step_targets"].to(device)
 
                 if device.type == "cuda":
-                    with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    with torch.amp.autocast("cuda", dtype=resolved_amp):
                         token_logits = model(input_ids=input_ids, attention_mask=attention_mask)
                 else:
                     token_logits = model(input_ids=input_ids, attention_mask=attention_mask)
@@ -513,6 +517,13 @@ def train_prm(args: argparse.Namespace) -> dict[str, Any]:
 
     model, tokenizer = build_prm_model_from_config(cfg, model_name=args.model)
     device = next(model.value_head.parameters()).device
+    amp_dtype = resolve_cuda_amp_dtype(cfg.get("model", {}).get("torch_dtype", "bfloat16"))
+    use_grad_scaler = device.type == "cuda" and amp_dtype == torch.float16
+    if use_grad_scaler:
+        for param in model.parameters():
+            if param.requires_grad and param.dtype != torch.float32:
+                param.data = param.data.float()
+    scaler = torch.amp.GradScaler("cuda", enabled=use_grad_scaler)
     pad_id = int(getattr(tokenizer, "pad_token_id", 0) or 0)
 
     train_ds = PRMDataset(train_records, tokenizer, max_seq_len=max_seq_len)
@@ -525,7 +536,8 @@ def train_prm(args: argparse.Namespace) -> dict[str, Any]:
         f"train_trajs={len(train_ds)} (qids={len(train_qids)}, dropped={train_ds.dropped}) | "
         f"val_trajs={len(val_ds)} (qids={len(val_qids)}, dropped={val_ds.dropped}) | "
         f"micro_batch={micro_batch_size} | grad_accum={grad_accum} (eff={micro_batch_size * grad_accum}) | "
-        f"epochs={num_epochs} | lr={lr:.1e}, head_lr={head_lr:.1e} | max_seq_len={max_seq_len} | output={output_dir}"
+        f"epochs={num_epochs} | lr={lr:.1e}, head_lr={head_lr:.1e} | dtype={str(amp_dtype).replace('torch.', '')} | "
+        f"max_seq_len={max_seq_len} | output={output_dir}"
     )
 
     collate_fn = lambda batch: collate_prm_batch(batch, pad_token_id=pad_id)
@@ -563,7 +575,7 @@ def train_prm(args: argparse.Namespace) -> dict[str, Any]:
         nonlocal best_metrics, vram_peak_gb
         if val_loader is None:
             return {}
-        val_m = evaluate_prm(model, val_loader, device)
+        val_m = evaluate_prm(model, val_loader, device, amp_dtype=amp_dtype)
         vram_peak_gb = max(vram_peak_gb, _sample_vram_peak_gb())
         improved = is_better_metric(val_m, best_metrics)
         if improved:
@@ -638,25 +650,31 @@ def train_prm(args: argparse.Namespace) -> dict[str, Any]:
                         step_targets = mb["step_targets"].to(device)
 
                         if device.type == "cuda":
-                            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                            with torch.amp.autocast("cuda", dtype=amp_dtype):
                                 token_logits = model(input_ids=input_ids, attention_mask=attention_mask)
                         else:
                             token_logits = model(input_ids=input_ids, attention_mask=attention_mask)
 
                         mb_loss, mb_valid = compute_prm_step_loss(token_logits, step_mask, step_targets)
                         weight = mb_valid / total_valid_steps
-                        (mb_loss * weight).backward()
+                        scaler.scale(mb_loss * weight).backward()
                         window_loss_val += float(mb_loss.detach().item()) * float(weight.detach().item())
 
                         vram_peak_gb = max(vram_peak_gb, _sample_vram_peak_gb())
                         del input_ids, attention_mask, step_mask, step_targets, token_logits, mb_loss
 
+                    if use_grad_scaler:
+                        scaler.unscale_(optimizer)
                     grad_norm_t = torch.nn.utils.clip_grad_norm_(
                         [p for p in model.parameters() if p.requires_grad],
                         max_grad_norm,
                     )
                     grad_norm_val = float(grad_norm_t.item()) if torch.is_tensor(grad_norm_t) else float(grad_norm_t)
-                    optimizer.step()
+                    if use_grad_scaler:
+                        scaler.step(optimizer)
+                        scaler.update()
+                    else:
+                        optimizer.step()
                     scheduler.step()
                     optimizer.zero_grad(set_to_none=True)
                 else:

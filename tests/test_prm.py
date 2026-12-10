@@ -466,3 +466,15 @@ def test_prm_small_head_init_and_optimizer_param_groups() -> None:
     assert len(opt.param_groups) == 2
     assert opt.param_groups[0]["lr"] == pytest.approx(1e-4)
     assert opt.param_groups[1]["lr"] == pytest.approx(5e-4)
+
+
+def test_resolve_cuda_amp_dtype_t4_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from prm.model import resolve_cuda_amp_dtype
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda idx=0: (7, 5))
+    assert resolve_cuda_amp_dtype("bfloat16") == torch.float16
+    assert resolve_cuda_amp_dtype("float32") == torch.float32
+
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda idx=0: (8, 9))
+    assert resolve_cuda_amp_dtype("bfloat16") == torch.bfloat16

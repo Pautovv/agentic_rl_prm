@@ -255,6 +255,20 @@ class RolloutTrajectory:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+def _resolve_vllm_dtype(requested: str = "bfloat16") -> str:
+    """Fall back from bfloat16 to float16 on pre-Ampere GPUs (e.g. T4 sm_75)."""
+    if str(requested).strip().lower() in ("bfloat16", "bf16"):
+        try:
+            import torch
+
+            if torch.cuda.is_available() and int(torch.cuda.get_device_capability(0)[0]) < 8:
+                print("[vLLM] Pre-Ampere GPU detected (e.g. T4); using dtype=float16 instead of bfloat16.")
+                return "float16"
+        except Exception:
+            pass
+    return str(requested)
+
+
 class VLLMRolloutEngine:
     """vLLM rollout engine supporting `sleep(level=1)` / `wake_up()` and LoRA hot-reloading."""
 
@@ -291,7 +305,7 @@ class VLLMRolloutEngine:
 
         llm_kwargs: dict[str, Any] = {
             "model": model_name,
-            "dtype": "bfloat16",
+            "dtype": _resolve_vllm_dtype("bfloat16"),
             "max_model_len": self.max_model_len,
             "gpu_memory_utilization": float(gpu_memory_utilization),
             "enable_sleep_mode": self.enable_sleep_mode,
