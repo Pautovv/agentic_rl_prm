@@ -1,31 +1,54 @@
-# Stage 4: PRM-Guided Beam Search & Test-Time Compute Scaling Configuration
+# Stage 5: Test-Time Scaling (Best-of-N & PRM-Guided Beam Search) for Colab NVIDIA L4 (22 GB VRAM)
 drive_project_dir: /content/drive/MyDrive/agentic_rl_prm
 artifacts_dir: ./artifacts
 
 policy:
-  model_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/grpo/latest
-  fallback_base_model: Qwen/Qwen2.5-3B-Instruct
+  base_model: Qwen/Qwen2.5-3B-Instruct
+  lora_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/grpo/step_00050/adapter
   engine: vllm
-  gpu_memory_utilization: 0.50
-  max_model_len: 4096
-  temperature: 0.7
-  top_p: 0.95
+  enforce_eager: true
+  max_seq_len: 2560
   max_new_tokens_per_turn: 512
+  max_lora_rank: 64
+  temperature: 0.7
+  top_p: 0.9
+  best_of_n_gpu_memory_utilization: 0.75
+  beam_search_gpu_memory_utilization: 0.45
+  vllm_max_num_seqs: 64
 
 prm:
-  model_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/prm/latest
+  model_path: /content/drive/MyDrive/agentic_rl_prm/checkpoints/prm/best
   batch_size: 8
+  beam_search_batch_size: 4
   torch_dtype: bfloat16
-  score_aggregation: product  # product | min | last
+  attn_implementation: sdpa
+  score_agg: min
+  compare_aggregations:
+    - min
+    - mean
+    - product
+    - last
+  offload_to_cpu: true
 
-search:
+best_of_n:
+  n_samples: 4
+  batch_size: 16
   max_turns: 5
-  beam_width: 4         # B: surviving beams per turn
-  candidates_per_beam: 3  # K: expansions sampled per beam
-  compute_budgets: [1, 4, 8, 16]
+  max_seq_len: 2560
+  seed: 42
+
+beam_search:
+  beam_width: 2
+  branch_factor: 2
+  batch_size: 8
+  max_turns: 5
+  max_seq_len: 2560
+  score_agg: min
   seed: 42
 
 eval:
+  split: test
   splits_dir: /content/drive/MyDrive/agentic_rl_prm/artifacts/splits
-  output_dir: /content/drive/MyDrive/agentic_rl_prm/eval
+  output_dir: /content/drive/MyDrive/agentic_rl_prm/eval/stage5
   resume: true
+  wandb_project: agentic-rl-prm
