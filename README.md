@@ -1,5 +1,7 @@
 # Agentic RL (GRPO) + Process Reward Model (PRM) + Test-Time Compute Scaling
 
+[![HF GRPO LoRA](https://img.shields.io/badge/%F0%9F%A4%97%20GRPO%20LoRA-qwen2.5--3b--agentic--grpo--lora-4F46E5)](https://huggingface.co/ptvnck/qwen2.5-3b-agentic-grpo-lora) [![HF Agentic PRM](https://img.shields.io/badge/%F0%9F%A4%97%20Agentic%20PRM-qwen2.5--3b--agentic--prm--lora-059669)](https://huggingface.co/ptvnck/qwen2.5-3b-agentic-prm-lora) [![HF Dataset](https://img.shields.io/badge/%F0%9F%A4%97%20MC%20Dataset-agentic--multihop--prm--mc-2563EB)](https://huggingface.co/datasets/ptvnck/agentic-multihop-prm-mc) [![Base Model](https://img.shields.io/badge/Base%20Model-Qwen2.5--3B--Instruct-6366F1)](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct) [![PRM Test AUROC](https://img.shields.io/badge/PRM%20Test%20ROC--AUC-0.7802-0D9488)](#stage-4-monte-carlo-labeling--agentic-prm) [![Best-of-4](https://img.shields.io/badge/PRM%20BoN%404-%2B6.0%20pp%20EM%20vs%20Maj%404-16A34A)](#headline-results-matched-test-subset-q--200-100-hotpotqa--100-musique)
+
 End-to-end multi-turn tool-using agent trained and scaled on `Qwen/Qwen2.5-3B-Instruct` for multi-hop open-domain QA (**HotpotQA** + **MuSiQue**) under consumer GPU budgets (Google Colab **NVIDIA L4 22 GB** & **NVIDIA T4 15 GB**).
 
 The system combines:
