@@ -116,6 +116,29 @@ def _model_short_tag(model_name: str) -> str:
     return m.group(1) if m else "model"
 
 
+def resolve_lora_path(lora_path: str | None) -> str | None:
+    """Resolve optional LoRA directory, supporting both `step_XXXXX` and `step_XXXXX/adapter`."""
+    if lora_path is None:
+        return None
+    raw = str(lora_path).strip()
+    if not raw or raw.lower() == "none":
+        return None
+    cand = Path(raw)
+    adapter_sub = cand / "adapter"
+    if (adapter_sub / "adapter_config.json").exists():
+        return str(adapter_sub)
+    if (cand / "adapter_config.json").exists() or cand.exists():
+        return str(cand)
+    raise FileNotFoundError(f"LoRA adapter directory not found: {lora_path}")
+
+
+def _lora_ckpt_tag(lora_path: str | None) -> str | None:
+    if not lora_path:
+        return None
+    p = Path(lora_path)
+    return p.parent.name if p.name == "adapter" and p.parent.name else p.name
+
+
 class VLLMGenerator:
     """Lazy-loading vLLM wrapper with Qwen chat formatting and length protection."""
 
@@ -127,6 +150,7 @@ class VLLMGenerator:
         max_model_len: int = 8192,
         gpu_memory_utilization: float = 0.80,
         max_new_tokens: int = 512,
+        enforce_eager: bool = False,
         seed: int = 42,
     ) -> None:
         os.environ.setdefault("VLLM_ENABLE_V1_MULTIPROCESSING", "0")
@@ -149,6 +173,7 @@ class VLLMGenerator:
             "dtype": "bfloat16",
             "max_model_len": self.max_model_len,
             "gpu_memory_utilization": float(gpu_memory_utilization),
+            "enforce_eager": bool(enforce_eager),
             "seed": int(seed),
             "trust_remote_code": False,
         }
@@ -414,6 +439,7 @@ def _log_to_wandb(
     model_name: str,
     temperature: float,
     max_turns: int,
+    lora_path: str | None = None,
 ) -> str | None:
     """Log summary metrics and sample trajectories to Weights & Biases."""
     try:
@@ -424,10 +450,15 @@ def _log_to_wandb(
 
     api_key = os.environ.get("WANDB_API_KEY")
     project = os.environ.get("WANDB_PROJECT", "agentic-rl-prm")
+    ckpt_tag = _lora_ckpt_tag(lora_path)
     try:
         if api_key:
             wandb.login(key=api_key, relogin=False)
-        run_name = f"{mode}_{_model_short_tag(model_name)}_{split}"
+        run_name = (
+            f"{mode}_{_model_short_tag(model_name)}_{ckpt_tag}_{split}"
+            if ckpt_tag
+            else f"{mode}_{_model_short_tag(model_name)}_{split}"
+        )
         run = wandb.init(
             project=project,
             name=run_name,
@@ -435,6 +466,7 @@ def _log_to_wandb(
                 "mode": mode,
                 "split": split,
                 "model": model_name,
+                "lora_path": lora_path,
                 "temperature": temperature,
                 "max_turns": max_turns,
             },
@@ -513,6 +545,7 @@ def main() -> None:
     parser.add_argument("--max-turns", type=int, default=None)
     parser.add_argument("--max-model-len", type=int, default=8192)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.80)
+    parser.add_argument("--enforce-eager", action="store_true", help="Disable CUDA graph capture in vLLM (recommended on L4).")
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--num-samples", type=int, default=1, help="Samples per question for majority_voting.")
     parser.add_argument("--limit", type=int, default=None, help="Optional max number of questions to evaluate.")
@@ -528,6 +561,8 @@ def main() -> None:
     artifacts_dir = resolve_artifacts_dir(cfg)
     eval_dir = resolve_eval_dir(cfg)
 
+    resolved_lora_path = resolve_lora_path(args.lora_path)
+    ckpt_tag = _lora_ckpt_tag(resolved_lora_path)
     splits_to_run = args.splits if args.splits else [args.split]
     tag = _model_short_tag(args.model)
     max_turns = int(args.max_turns or cfg.get("gym", {}).get("max_turns", 5))
@@ -535,10 +570,11 @@ def main() -> None:
 
     generator = VLLMGenerator(
         model_name=args.model,
-        lora_path=args.lora_path,
+        lora_path=resolved_lora_path,
         max_model_len=args.max_model_len,
         gpu_memory_utilization=args.gpu_memory_utilization,
         max_new_tokens=args.max_tokens,
+        enforce_eager=args.enforce_eager,
         seed=args.seed,
     )
     retriever = HybridRetriever.from_config(cfg, index_dir=artifacts_dir)
@@ -564,10 +600,15 @@ def main() -> None:
             if args.limit is not None:
                 questions = questions[: args.limit]
 
+            default_name = (
+                f"{args.mode}_{tag}_{ckpt_tag}_{split_name}.jsonl"
+                if ckpt_tag
+                else f"{args.mode}_{tag}_{split_name}.jsonl"
+            )
             output_jsonl = (
                 Path(args.output)
                 if (args.output and len(splits_to_run) == 1)
-                else (eval_dir / f"{args.mode}_{tag}_{split_name}.jsonl")
+                else (eval_dir / default_name)
             )
             summary_path = output_jsonl.with_name(f"{output_jsonl.stem}_summary.json")
 
@@ -602,12 +643,14 @@ def main() -> None:
                     model_name=args.model,
                     temperature=args.temperature,
                     max_turns=max_turns,
+                    lora_path=resolved_lora_path,
                 )
 
             summary_payload = {
                 "mode": args.mode,
                 "split": split_name,
                 "model": args.model,
+                "lora_path": resolved_lora_path,
                 "temperature": args.temperature,
                 "max_turns": max_turns,
                 "output_jsonl": str(output_jsonl),
